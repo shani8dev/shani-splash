@@ -1,0 +1,17 @@
+[Unit]
+Description=Generate the ShaniOS splash theme for shutdown and reboot
+# The initramfs normally generates it and /run carries it over switch-root;
+# this covers boots where it did not run (plymouth off in the initrd, an old
+# UKI), so the shutdown splash still has a theme to load.
+ConditionPathExists=!/run/shanios-osk/generated.script
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/shanios/shanios-osk --generate
+
+[Install]
+WantedBy=sysinit.target

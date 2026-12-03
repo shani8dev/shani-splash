@@ -1,0 +1,14 @@
+[Unit]
+Description=Generate ShaniOS boot on-screen keyboard theme
+Before=plymouth-start.service
+DefaultDependencies=no
+ConditionKernelCommandLine=!plymouth.enable=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=shanios-osk
+RuntimeDirectoryMode=0700
+ExecStartPre=-/bin/sh -c 'mkdir -p /run/shanios-osk && printf "[Daemon]\nTheme=shani-osk\n" > /run/shanios-osk/plymouthd.conf && mount --bind /run/shanios-osk/plymouthd.conf /etc/plymouth/plymouthd.conf'
+ExecStart=/usr/lib/shanios/shanios-osk --generate
+ExecStartPost=/bin/sh -c '/usr/lib/shanios/shanios-osk --serve >/dev/null 2>&1 &'

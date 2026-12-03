@@ -1,0 +1,42 @@
+# shani-splash
+
+The ShaniOS boot splash: one Plymouth theme from the first frame of the
+initramfs, through the LUKS passphrase prompt, to shutdown and reboot, drawn
+in shani-shell's design language (dark tokens, `#ff7f50` accent, the
+greeter's glass card, `ScreenKeyboard.qml` keys).
+
+- **`src/shanios-osk.c`**: one small C helper.
+  - `--generate` writes the Plymouth script theme and all its artwork (PNGs
+    rasterised for the real screen size) into `/run/shanios-osk`.
+  - `--serve` drives a touchscreen, tablet or mouse and types into the
+    passphrase prompt through `/dev/uinput`. It only emits key codes and never
+    sees the passphrase.
+  - `--layout W H` prints the key geometry, which the test robots use.
+- **On-screen keyboard**: the physical layout from the number row to the space
+  bar, with every key resolved through libxkbcommon from `/etc/vconsole.conf`'s
+  XKB fields, the same ones Plymouth uses.
+  - Shift and AltGr levels work, and so do dead keys and the ISO `<>` key.
+  - Shift and AltGr are one-shot, like a phone keyboard, and Caps toggles.
+  - The keyboard shows itself on touchscreens. A keyboard button brings it up
+    with a mouse or tablet.
+- **`dracut/99shanios-splash`**: puts the helper, the theme and the units into
+  the initramfs.
+- **`systemd/shanios-osk-theme.service`**: regenerates the theme on the real
+  root when the initramfs did not, so shutdown always has a theme.
+
+## Build and test
+
+```sh
+make && make check               # generator + layout tests (needs libxkbcommon, xkeyboard-config)
+```
+
+Rendering is checked with the real plymouthd, scene by scene (boot, prompt,
+typing, keyboard, shift, key press, updates, shutdown), by shani-testbed:
+
+```sh
+cd ../shani-install-media
+./run_in_container.sh build.sh test splash [--layout=de] [--size=1920x1080]
+```
+
+Packaged as `shani-splash` in shani-pkgbuilds and installed in every desktop
+image. The server profile keeps Plymouth masked.

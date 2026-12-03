@@ -1,0 +1,13 @@
+[Plymouth Theme]
+Name=ShaniOS
+Description=ShaniOS boot splash, passphrase prompt and touchscreen keyboard (generated at boot by shanios-osk)
+ModuleName=script
+
+[script]
+# Everything, artwork included, is generated for the real screen size and
+# keyboard layout by `shanios-osk --generate` (shanios-osk-generate.service).
+ImageDir=/run/shanios-osk
+ScriptFile=/run/shanios-osk/generated.script
+MonospaceFont=monospace 10
+ConsoleLogBackgroundColor=0x130f0e
+ConsoleLogTextColor=0xf1ebe9
