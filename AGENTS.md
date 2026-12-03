@@ -32,7 +32,8 @@ ShaniOS. Read `README.md` first.
 - Colours and radii mirror `shani-shell/shani/Common/Theme.qml`,
   `greeter/shell.qml` and `Common/ScreenKeyboard.qml`. Change them together.
   The card and field sizes are the greeter's (380 wide, 42-high field).
-- The background is flat black and the boot logo is `splash-shani.bmp`,
+- The background is flat black and the boot logo is `splash-shani.bmp`
+  (shani-branding, decoded by `--generate`; there is no second copy),
   unscaled at the screen centre, because that is what systemd-stub draws first.
   The harness check `splash-firmware-handoff` fails if either drifts. Mode
   titles stack under the logo; never place them at a fixed screen fraction.

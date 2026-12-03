@@ -19,11 +19,11 @@ install() {
     inst_simple /usr/lib/shanios/shanios-osk /usr/lib/shanios/shanios-osk
     inst_libdir_file 'libxkbcommon.so*'
 
-    # Theme (shipped by shani-settings, the same files the real root uses for
-    # the shutdown splash). Script and artwork are generated at boot for the
-    # real screen and XKB layout; the logo is copied in by the generator.
+    # Theme (the same file the real root uses for the shutdown splash). Script
+    # and artwork are generated at boot for the real screen and XKB layout; the
+    # logo is the UKI firmware splash (shani-branding), decoded by the generator.
     inst_simple /usr/share/plymouth/themes/shani-osk/shani-osk.plymouth
-    inst_simple /usr/share/plymouth/themes/shani-osk/logo.png
+    [ -f /usr/share/systemd/bootctl/splash-shani.bmp ] && inst_simple /usr/share/systemd/bootctl/splash-shani.bmp
 
     # Text: the initramfs has Plymouth's freetype label plugin, which draws
     # every label in /usr/share/fonts/Plymouth.ttf (pango is not installed).

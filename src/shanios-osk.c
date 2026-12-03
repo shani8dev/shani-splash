@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -46,7 +47,10 @@ static const char *env_or(const char *name, const char *def)
 }
 #define RUN_DIR()   env_or("SHANIOS_OSK_RUN_DIR", "/run/shanios-osk")
 #define VCONSOLE()  env_or("SHANIOS_OSK_VCONSOLE", "/etc/vconsole.conf")
-#define LOGO_SRC()  env_or("SHANIOS_OSK_LOGO", "/usr/share/plymouth/themes/shani-osk/logo.png")
+/* The logo is the UKI firmware splash itself (shani-branding), so the
+ * Plymouth logo and the one systemd-stub draws are the same picture. A .png
+ * path is copied as it is. */
+#define LOGO_SRC()  env_or("SHANIOS_OSK_LOGO", "/usr/share/systemd/bootctl/splash-shani.bmp")
 
 static void die(const char *what)
 {
@@ -285,6 +289,57 @@ static void draw_cursor(int s)
     fill_rrect(&c, 0, 0, s, s, s / 2.0f, 0x000000ccu);
     fill_rrect(&c, 3, 3, s - 6, s - 6, (s - 6) / 2.0f, C_TEXT);
     canvas_save(&c, "cursor.png");
+}
+
+/* A Windows BMP (what systemd-stub's splash is): 24/32-bit, BI_RGB or
+ * BI_BITFIELDS, bottom-up or top-down. Returns 0 and fills *out. */
+static unsigned rd32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+static float chan(unsigned v, unsigned mask)
+{
+    if (!mask) return 1.0f;
+    int sh = 0;
+    while (!((mask >> sh) & 1)) sh++;
+    return (float)((v & mask) >> sh) / (float)(mask >> sh);
+}
+static int load_bmp(const char *path, struct canvas *out)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    rewind(f);
+    if (n < 54 || n > 64L << 20) { fclose(f); return -1; }
+    unsigned char *d = malloc((size_t)n);
+    if (!d || fread(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(d); return -1; }
+    fclose(f);
+    int ok = -1;
+    unsigned off = rd32(d + 10), hsz = rd32(d + 14), comp = rd32(d + 30);
+    int w = (int)rd32(d + 18), h = (int)rd32(d + 22), bpp = d[28] | d[29] << 8;
+    int topdown = h < 0;
+    if (topdown) h = -h;
+    unsigned rm = 0xff0000, gm = 0xff00, bm = 0xff, am = bpp == 32 ? 0xff000000u : 0;
+    if (comp == 3 && 54 + 16 <= n) {
+        rm = rd32(d + 54); gm = rd32(d + 58); bm = rd32(d + 62);
+        am = hsz >= 56 ? rd32(d + 66) : 0;
+    }
+    size_t stride = ((size_t)w * bpp / 8 + 3) & ~(size_t)3;
+    if (d[0] == 'B' && d[1] == 'M' && w > 0 && h > 0 && w < 8192 && h < 8192
+        && (bpp == 24 || bpp == 32) && (comp == 0 || comp == 3)
+        && off + stride * (size_t)h <= (size_t)n) {
+        *out = canvas_new(w, h);
+        for (int y = 0; y < h; y++) {
+            const unsigned char *row = d + off + stride * (size_t)(topdown ? y : h - 1 - y);
+            for (int x = 0; x < w; x++) {
+                const unsigned char *p = row + (size_t)x * (bpp / 8);
+                unsigned v = bpp == 32 ? rd32(p) : (unsigned)(p[0] | p[1] << 8 | p[2] << 16);
+                float a = chan(v, am), *q = out->px + ((size_t)y * w + x) * 4;
+                q[0] = chan(v, rm) * a; q[1] = chan(v, gm) * a; q[2] = chan(v, bm) * a; q[3] = a;
+            }
+        }
+        ok = 0;
+    }
+    free(d);
+    return ok;
 }
 
 static int copy_file(const char *from, const char *name)
@@ -922,8 +977,19 @@ static void generate(void)
     draw_button(OSK_BTN_W, OSK_BTN_H, 0, "button.png");
     draw_button(OSK_BTN_W, OSK_BTN_H, 1, "button_on.png");
     draw_cursor(18);
-    if (copy_file(LOGO_SRC(), "logo.png"))
-        fprintf(stderr, "shanios-osk: no logo at %s, using text\n", LOGO_SRC());
+    {
+        const char *src = LOGO_SRC();
+        size_t l = strlen(src);
+        struct canvas lc;
+        int bad;
+        if (l > 4 && !strcasecmp(src + l - 4, ".bmp")) {
+            bad = load_bmp(src, &lc);
+            if (!bad) { canvas_save(&lc, "logo.png"); free(lc.px); }
+        } else {
+            bad = copy_file(src, "logo.png");
+        }
+        if (bad) fprintf(stderr, "shanios-osk: no logo at %s, using text\n", src);
+    }
 
     snprintf(path, sizeof(path), "%s/generated.script", RUN_DIR());
     f = fopen(path, "w");
