@@ -9,6 +9,8 @@ Type=oneshot
 RemainAfterExit=yes
 RuntimeDirectory=shanios-osk
 RuntimeDirectoryMode=0700
+# Keep the theme across switch-root: shutdown/reboot load it from here.
+RuntimeDirectoryPreserve=yes
 ExecStartPre=-/bin/sh -c 'mkdir -p /run/shanios-osk && printf "[Daemon]\nTheme=shani-osk\n" > /run/shanios-osk/plymouthd.conf && mount --bind /run/shanios-osk/plymouthd.conf /etc/plymouth/plymouthd.conf'
 ExecStart=/usr/lib/shanios/shanios-osk --generate
 ExecStartPost=/bin/sh -c '/usr/lib/shanios/shanios-osk --serve >/dev/null 2>&1 &'

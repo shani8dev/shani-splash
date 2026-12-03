@@ -4,7 +4,9 @@
  * --generate     writes a Plymouth script theme and its artwork (PNG, drawn
  *                here, sized for the real screen) into /run/shanios-osk
  * --serve        reads a touchscreen / mouse / tablet and injects keys
- *                through /dev/uinput while a password prompt is pending
+ *                through /dev/uinput while a password prompt is pending and
+ *                plymouthd is running (never into a desktop session)
+ * --serve-prompt the same, exiting once no prompt is pending (real root)
  * --layout W H   prints the key geometry (TSV) for test robots
  *
  * The keyboard is the physical layout (number row to space bar), each key
@@ -966,6 +968,31 @@ static int cmdline_has(const char *arg)
     return strstr(line, needle) != NULL;
 }
 
+/* Keys go into uinput, which reaches whatever reads input: only type while
+ * plymouthd is the thing on screen, never into a running desktop. */
+static int plymouth_alive(void)
+{
+    static long checked = -100000;
+    static int alive;
+    struct timespec ts;
+    long now;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    if (now - checked < 1000) return alive;
+    checked = now;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dev = open("/dev/null", O_WRONLY);
+        if (dev >= 0) { dup2(dev, 1); dup2(dev, 2); }
+        execlp("plymouth", "plymouth", "--ping", (char *)NULL);
+        _exit(1);
+    }
+    int st = 1;
+    if (pid > 0) waitpid(pid, &st, 0);
+    alive = pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    return alive;
+}
+
 static int password_pending(void)
 {
     DIR *d = opendir("/run/systemd/ask-password");
@@ -975,7 +1002,7 @@ static int password_pending(void)
     while ((e = readdir(d)))
         if (!strncmp(e->d_name, "ask.", 4)) { n = 1; break; }
     closedir(d);
-    return n;
+    return n && plymouth_alive();
 }
 
 /* Script themes have no file I/O and no pointer events, so a control string
@@ -1021,6 +1048,7 @@ static int open_uinput(void)
 static void emit(int fd, int type, int code, int value)
 {
     struct input_event ev;
+    if (fd < 0) return;                 /* SHANIOS_OSK_NO_UINPUT (tests) */
     memset(&ev, 0, sizeof(ev));
     ev.type = type;
     ev.code = code;
@@ -1150,7 +1178,9 @@ static int scale(int v, int lo, int hi, int out)
     return r < 0 ? 0 : r >= out ? out - 1 : (int)r;
 }
 
-static void serve(void)
+/* once: real-root mode (shanios-osk-serve.service, started per prompt by
+ * its .path unit): exit when no prompt has been pending for 3 s. */
+static void serve(int once)
 {
     int min_x = 0, max_x = 1, min_y = 0, max_y = 1;
     int pointer = -1, uinput, x = -1, y = -1, px, py, down = 0;
@@ -1164,11 +1194,16 @@ static void serve(void)
     build_keys();
     px = scr_w / 2;
     py = scr_h / 2;
-    uinput = open_uinput();
+    /* Tests drive the prompt/plymouth gating without a real virtual keyboard
+     * (never create one on a developer's desktop: it is a live device). */
+    uinput = getenv("SHANIOS_OSK_NO_UINPUT") ? -1 : open_uinput();
+    long idle_since = now_ms();
 
     for (;;) {
         /* Prompt appeared or went away. */
         int now = password_pending();
+        if (now) idle_since = now_ms();
+        else if (once && now_ms() - idle_since > 3000) return;
         if (now != pending) {
             pending = now;
             if (pending) {
@@ -1264,7 +1299,8 @@ static void serve(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--generate")) { generate(); return 0; }
-    if (argc == 2 && !strcmp(argv[1], "--serve")) { serve(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--serve")) { serve(0); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--serve-prompt")) { serve(1); return 0; }
     if (argc == 4 && !strcmp(argv[1], "--layout")) {
         scr_w = atoi(argv[2]);
         scr_h = atoi(argv[3]);
@@ -1273,6 +1309,6 @@ int main(int argc, char **argv)
         print_layout();
         return 0;
     }
-    fprintf(stderr, "usage: shanios-osk --generate | --serve | --layout W H\n");
+    fprintf(stderr, "usage: shanios-osk --generate | --serve | --serve-prompt | --layout W H\n");
     return 2;
 }

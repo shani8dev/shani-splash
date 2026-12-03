@@ -1,0 +1,14 @@
+[Unit]
+Description=Touchscreen keyboard for password prompts on the boot splash
+# Real-root prompts drawn by Plymouth (gamescope's first console password, a
+# TPM PIN after switch-root): start the on-screen keyboard helper for them.
+DefaultDependencies=no
+Before=paths.target cryptsetup-pre.target
+ConditionPathExists=!/run/plymouth/disabled
+
+[Path]
+PathExistsGlob=/run/systemd/ask-password/ask.*
+Unit=shanios-osk-serve.service
+
+[Install]
+WantedBy=sysinit.target

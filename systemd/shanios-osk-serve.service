@@ -1,0 +1,11 @@
+[Unit]
+Description=Touchscreen keyboard for the boot splash password prompt
+DefaultDependencies=no
+After=plymouth-start.service shanios-osk-theme.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+# Types only while plymouthd is up and a prompt is pending; exits 3 s after
+# the last prompt, and the .path unit starts it again for the next one.
+ExecStart=/usr/lib/shanios/shanios-osk --serve-prompt
