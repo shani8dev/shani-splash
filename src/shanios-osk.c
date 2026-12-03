@@ -623,7 +623,7 @@ static const char *theme_body =
 "# it unscaled at the screen centre, so the boot logo stays exactly there and\n"
 "# Plymouth taking over does not move it. The prompt uses a smaller copy.\n"
 "if (logo_image) { if (logo_image.GetWidth() > SW * 0.9) logo_image = logo_image.Scale(SW * 0.9, logo_image.GetHeight() * SW * 0.9 / logo_image.GetWidth()); }\n"
-"else logo_image = Image.Text(\"ShaniOS\", TX_R, TX_G, TX_B, 1, \"Inter Bold 36\");\n"
+"else logo_image = Image.Text(\"Shani OS\", TX_R, TX_G, TX_B, 1, \"Inter Bold 36\");\n"
 "logo_small = logo_image.Scale(Math.Int(logo_image.GetWidth() * 0.55), Math.Int(logo_image.GetHeight() * 0.55));\n"
 "logo = Sprite(logo_image);\n"
 "spinner_image = Image(\"spinner.png\");\n"
@@ -1060,7 +1060,7 @@ static int open_uinput(void)
     us.id.bustype = BUS_VIRTUAL;
     us.id.vendor = 0x5348;
     us.id.product = 0x4b42;
-    snprintf(us.name, sizeof(us.name), "ShaniOS Boot Keyboard");
+    snprintf(us.name, sizeof(us.name), "Shani OS Boot Keyboard");
     if (ioctl(fd, UI_DEV_SETUP, &us) < 0) die("UI_DEV_SETUP");
     if (ioctl(fd, UI_DEV_CREATE) < 0) die("UI_DEV_CREATE");
     return fd;
