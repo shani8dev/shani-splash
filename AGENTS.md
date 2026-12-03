@@ -31,6 +31,11 @@ ShaniOS. Read `README.md` first.
   Keep `control()` in the script and the senders in C in step.
 - Colours and radii mirror `shani-shell/shani/Common/Theme.qml`,
   `greeter/shell.qml` and `Common/ScreenKeyboard.qml`. Change them together.
+  The card and field sizes are the greeter's (380 wide, 42-high field).
+- The background is flat black and the boot logo is `splash-shani.bmp`,
+  unscaled at the screen centre, because that is what systemd-stub draws first.
+  The harness check `splash-firmware-handoff` fails if either drifts. Mode
+  titles stack under the logo; never place them at a fixed screen fraction.
 - A layout change must keep every physical key in its place. Dropping a key
   re-centres its row and moves every key after it, which once broke AZERTY.
   `tests/test-osk.sh` checks that fr `a` sits where us `q` does.

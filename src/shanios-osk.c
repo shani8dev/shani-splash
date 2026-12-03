@@ -58,12 +58,12 @@ static void die(const char *what)
  * shani-shell's dark tokens (shani/Common/Theme.qml) so boot, greeter, lock
  * and desktop read as one surface: bg, text, accent #ff7f50, and the
  * greeter's glass card / ScreenKeyboard.qml key fills. 0xRRGGBBAA. */
-#define C_PANEL     0x130f0eebu     /* bg at 92% */
+#define C_PANEL     0x1b1614ebu     /* card surface at 92% */
 #define C_STROKE    0xf1ebe914u     /* text at 8% */
 #define C_KEY       0xf1ebe917u     /* text at 9% */
 #define C_KEY_MOD   0xff7f5029u     /* accentSoft */
 #define C_KEY_HI    0xff7f50a6u
-#define C_CARD      0x130f0eedu     /* glassStrong */
+#define C_CARD      0x1b1614f0u     /* card: a step up from the black */
 #define C_FIELD     0xf1ebe90fu     /* text at 6% */
 #define C_EDGE      0xf1ebe91au     /* text at 10% */
 #define C_TEXT      0xf1ebe9ffu
@@ -282,7 +282,7 @@ static void draw_simple(int w, int h, float r, uint32_t fill, uint32_t edge,
 static void draw_cursor(int s)
 {
     struct canvas c = canvas_new(s, s);
-    fill_rrect(&c, 0, 0, s, s, s / 2.0f, 0x130f0eccu);
+    fill_rrect(&c, 0, 0, s, s, s / 2.0f, 0x000000ccu);
     fill_rrect(&c, 3, 3, s - 6, s - 6, (s - 6) / 2.0f, C_TEXT);
     canvas_save(&c, "cursor.png");
 }
@@ -607,8 +607,10 @@ static const char *theme_body =
 "TX_R = 0.945; TX_G = 0.922; TX_B = 0.914;\n"
 "DM_R = 0.706; DM_G = 0.639; DM_B = 0.612;\n"
 "AC_R = 1.0;   AC_G = 0.498; AC_B = 0.314;\n"
-"Window.SetBackgroundTopColor(0.098, 0.075, 0.067);\n"
-"Window.SetBackgroundBottomColor(0.063, 0.047, 0.043);\n"
+"# Flat black: systemd-stub fills the screen black behind the firmware logo,\n"
+"# so the splash starts on the same background and nothing flashes.\n"
+"Window.SetBackgroundTopColor(0, 0, 0);\n"
+"Window.SetBackgroundBottomColor(0, 0, 0);\n"
 "Plymouth.SetRefreshRate(50);\n"
 "SW = Window.GetWidth(); SH = Window.GetHeight();\n"
 "DX = Math.Int((SW - GEN_W) / 2); DY = SH - GEN_H;\n"
@@ -636,7 +638,7 @@ static const char *theme_body =
 "# ---- passphrase card (greeter/shell.qml card + field)\n"
 "card_image = Image(\"card.png\");\n"
 "CW = card_image.GetWidth(); CH = card_image.GetHeight();\n"
-"FIELD_X = 20; FIELD_Y = CH - 66; FIELD_W = CW - 40; FIELD_H = 46;\n"
+"FIELD_X = 20; FIELD_Y = CH - 62; FIELD_W = CW - 40; FIELD_H = 42;\n"
 "card = Sprite(card_image); card.SetOpacity(0);\n"
 "bullet_image = Image(\"bullet.png\");\n"
 "BULLET_STEP = bullet_image.GetWidth() + 8;\n"
@@ -663,7 +665,7 @@ static const char *theme_body =
 "  key_fg[i] = Sprite(); key_fg[i].SetZ(32); key_fg[i].SetOpacity(0);\n"
 "  key_flash[i] = 0;\n"
 "}\n"
-"osk_on = 0; has_pointer = 0; in_password = 0;\n"
+"osk_on = 0; has_pointer = 0; in_password = 0; under = 0;\n"
 "m_shift = 0; m_caps = 0; m_altgr = 0;\n"
 "\n"
 "fun center_x(img) { return Math.Int(SW / 2 - img.GetWidth() / 2); }\n"
@@ -712,7 +714,9 @@ static const char *theme_body =
 "  }\n"
 "  logo.SetImage(li);\n"
 "  logo.SetPosition(center_x(li), ly, 5);\n"
-"  spinner.SetPosition(Math.Int(SW / 2 - spinner_image.GetWidth() / 2), ly + lh + 40, 5);\n"
+"  sy = ly + lh + 40;\n"
+"  if (!in_password && under > 0) sy = under + 32;   # below a mode title\n"
+"  spinner.SetPosition(Math.Int(SW / 2 - spinner_image.GetWidth() / 2), sy, 5);\n"
 "  spinner.SetOpacity(!in_password);\n"
 "  message.SetPosition(message.GetX(), Math.Int(SH - 56), 10);\n"
 "  message.SetOpacity(!(osk_on && in_password));\n"
@@ -764,28 +768,37 @@ static const char *theme_body =
 "}\n"
 "\n"
 "mode = Plymouth.GetMode();\n"
+"# A mode title stacks under the centred logo: title, subtitle, progress\n"
+"# track, then the spinner (layout_screen reads `under`).\n"
 "fun show_title(t, s) {\n"
-"  title.SetImage(Image.Text(t, TX_R, TX_G, TX_B, 1, F_TITLE));\n"
-"  title.SetPosition(center_x(title.GetImage()), Math.Int(SH * 0.64), 5);\n"
+"  ty = Math.Int(SH / 2 + logo_image.GetHeight() / 2) + 32;\n"
+"  ti = Image.Text(t, TX_R, TX_G, TX_B, 1, F_TITLE);\n"
+"  title.SetImage(ti);\n"
+"  title.SetPosition(center_x(ti), ty, 5);\n"
+"  under = ty + ti.GetHeight();\n"
 "  # Image.Text(\"\") is NULL: no subtitle at shutdown/reboot.\n"
 "  if (s == \"\") subtitle.SetOpacity(0);\n"
 "  else {\n"
-"    subtitle.SetImage(Image.Text(s, DM_R, DM_G, DM_B, 1, F_TEXT));\n"
-"    subtitle.SetPosition(center_x(subtitle.GetImage()), Math.Int(SH * 0.64) + 44, 5);\n"
+"    si = Image.Text(s, DM_R, DM_G, DM_B, 1, F_TEXT);\n"
+"    subtitle.SetImage(si);\n"
+"    subtitle.SetPosition(center_x(si), under + 10, 5);\n"
+"    under = under + 10 + si.GetHeight();\n"
+"    bar_bg.SetPosition(center_x(bar_bg.GetImage()), under + 24, 5);\n"
+"    bar_bg.SetOpacity(1);\n"
+"    under = under + 24 + bar_bg.GetImage().GetHeight();\n"
 "  }\n"
-"  bar_bg.SetPosition(center_x(bar_bg.GetImage()), Math.Int(SH * 0.64) + 86, 5);\n"
-"  bar_bg.SetOpacity(1);\n"
+"  layout_screen();\n"
 "}\n"
 "fun mode_changed() {\n"
 "  mode = Plymouth.GetMode();\n"
-"  title.SetOpacity(1); subtitle.SetOpacity(1); bar_fg.SetOpacity(0); bar_bg.SetOpacity(0);\n"
+"  under = 0; title.SetOpacity(1); subtitle.SetOpacity(1); bar_fg.SetOpacity(0); bar_bg.SetOpacity(0);\n"
 "  if (mode == \"updates\") show_title(\"Installing updates\", \"Do not turn off your computer\");\n"
 "  if (mode == \"system-upgrade\") show_title(\"Upgrading system\", \"Do not turn off your computer\");\n"
 "  if (mode == \"firmware-upgrade\") show_title(\"Updating firmware\", \"Do not turn off your computer\");\n"
 "  if (mode == \"system-reset\") show_title(\"Resetting system\", \"Do not turn off your computer\");\n"
 "  if (mode == \"shutdown\") show_title(\"Shutting down\", \"\");\n"
 "  if (mode == \"reboot\") show_title(\"Restarting\", \"\");\n"
-"  if (mode == \"shutdown\" || mode == \"reboot\") bar_bg.SetOpacity(0);   # no progress to show\n"
+
 "}\n"
 "mode_changed();\n"
 "\n"
@@ -891,14 +904,15 @@ static void generate(void)
         canvas_save(&c, "panel.png");
     }
     {
-        /* The greeter's card (greeter/shell.qml): glass, radius 22, with
-         * the 12-radius password field inside; prompt text is drawn over it. */
-        int cw = scr_w - 32 < 420 ? scr_w - 32 : 420, ch = 128;
+        /* The greeter's card (greeter/shell.qml): 380 wide, radius 22, with
+         * its 42-high, 12-radius field focused (accent border); the prompt
+         * text is drawn over it. FIELD_* in the script must match. */
+        int cw = scr_w - 32 < 380 ? scr_w - 32 : 380, ch = 120;
         struct canvas c = canvas_new(cw, ch);
         fill_rrect(&c, 0, 0, cw, ch, 22, C_CARD);
         ring_rrect(&c, 0, 0, cw, ch, 22, 1, C_STROKE);
-        fill_rrect(&c, 20, ch - 20 - 46, cw - 40, 46, 12, C_FIELD);
-        ring_rrect(&c, 20, ch - 20 - 46, cw - 40, 46, 12, 1.5f, 0xff7f50b3u);
+        fill_rrect(&c, 20, ch - 20 - 42, cw - 40, 42, 12, C_FIELD);
+        ring_rrect(&c, 20, ch - 20 - 42, cw - 40, 42, 12, 1, C_ACCENT);
         canvas_save(&c, "card.png");
     }
     draw_simple(10, 10, 5, C_TEXT, 0, "bullet.png");

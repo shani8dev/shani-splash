@@ -12,5 +12,5 @@ ScriptFile=/run/shanios-osk/generated.script
 # Plymouth.ttf for the freetype label plugin): shani-shell's Inter.
 Font=Inter 13
 MonospaceFont=monospace 10
-ConsoleLogBackgroundColor=0x130f0e
+ConsoleLogBackgroundColor=0x000000
 ConsoleLogTextColor=0xf1ebe9
