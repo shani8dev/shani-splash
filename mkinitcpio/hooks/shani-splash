@@ -1,0 +1,5 @@
+#!/usr/bin/ash
+# Theme script + artwork for the real screen, before the plymouth hook.
+run_hook() {
+  /usr/lib/shanios/shanios-osk --generate >/dev/null 2>&1 || true
+}

@@ -21,6 +21,8 @@ install: shanios-osk
 	install -Dm644 systemd/shanios-osk-theme.service $(DESTDIR)$(PREFIX)/lib/systemd/system/shanios-osk-theme.service
 	cd dracut && find 99shanios-splash -type f -exec install -Dm644 {} $(DESTDIR)$(PREFIX)/lib/dracut/modules.d/{} \;
 	chmod 755 $(DESTDIR)$(PREFIX)/lib/dracut/modules.d/99shanios-splash/module-setup.sh
+	install -Dm644 mkinitcpio/install/shani-splash $(DESTDIR)$(PREFIX)/lib/initcpio/install/shani-splash
+	install -Dm644 mkinitcpio/hooks/shani-splash $(DESTDIR)$(PREFIX)/lib/initcpio/hooks/shani-splash
 
 clean:
 	rm -f shanios-osk

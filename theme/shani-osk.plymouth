@@ -8,6 +8,9 @@ ModuleName=script
 # keyboard layout by `shanios-osk --generate` (shanios-osk-generate.service).
 ImageDir=/run/shanios-osk
 ScriptFile=/run/shanios-osk/generated.script
+# The initramfs font (mkinitcpio and plymouth-populate-initrd link it as
+# Plymouth.ttf for the freetype label plugin): shani-shell's Inter.
+Font=Inter 13
 MonospaceFont=monospace 10
 ConsoleLogBackgroundColor=0x130f0e
 ConsoleLogTextColor=0xf1ebe9
