@@ -23,6 +23,12 @@ greeter's glass card, `ScreenKeyboard.qml` keys).
   the initramfs.
 - **`systemd/shanios-osk-theme.service`**: regenerates the theme on the real
   root when the initramfs did not, so shutdown always has a theme.
+- **`theme/logo.png`**: the UKI firmware splash
+  (`shani-install-media/.../bootctl/splash-shani.bmp`) as a PNG. systemd-stub
+  draws that BMP unscaled at the screen centre, and the theme puts the boot logo
+  at the same size and place, so the hand-off is seamless. Regenerate it with
+  `magick splash-shani.bmp -define png:color-type=6 theme/logo.png` when the
+  BMP changes.
 
 ## Build and test
 
