@@ -1094,6 +1094,9 @@ static int password_pending(void)
 
 /* Script themes have no file I/O and no pointer events, so a control string
  * through `plymouth display-message` is the channel to the theme. */
+/* --replay (tests): control strings and key taps are printed, not sent. */
+static int replay;
+
 static void send_control(const char *fmt, ...)
 {
     char text[64], arg[96];
@@ -1103,6 +1106,7 @@ static void send_control(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
+    if (replay) { printf("%s\n", text); return; }
     snprintf(arg, sizeof(arg), "--text=%s", text);
     pid = fork();
     if (pid == 0) {
@@ -1145,6 +1149,7 @@ static void emit(int fd, int type, int code, int value)
 
 static void tap(int fd, int code, int level)
 {
+    if (replay) { printf("TAP %d %d\n", code, level); return; }
     if (level & 1) emit(fd, EV_KEY, KEY_LEFTSHIFT, 1);
     if (level & 2) emit(fd, EV_KEY, KEY_RIGHTALT, 1);
     emit(fd, EV_KEY, code, 1);
@@ -1205,50 +1210,225 @@ static int test_bit(const unsigned char *bits, int bit)
     return bits[bit / 8] & (1 << (bit % 8));
 }
 
-enum ptr { P_NONE, P_TOUCH, P_TABLET, P_MOUSE };
+/* Pointing devices. Ranked for the auto-shown keyboard only: every device
+ * found is used at once (a laptop's touchscreen, touchpad and a USB mouse
+ * all work together), and new ones are picked up while the prompt is up. */
+enum ptr { P_NONE, P_TOUCH, P_TABLET, P_TOUCHPAD, P_MOUSE };
 
-static enum ptr open_pointer(const char *path, int *fd_out, int *min_x, int *max_x,
-                             int *min_y, int *max_y)
+/* Decide what an evdev device is from its capability bits. Pure, so the
+ * replay test exercises the same decision as a real boot.
+ *  - touchscreen: absolute and INPUT_PROP_DIRECT (a tap lands where it is)
+ *  - touchpad: absolute, not direct, with a finger tool or INPUT_PROP_POINTER
+ *    (the finger moves a cursor; it is not a position on the screen)
+ *  - tablet: absolute, not direct, no finger tool (QEMU's usb-tablet, a pen)
+ *  - mouse: relative X/Y and a left button (also TrackPoints, PS/2 pads) */
+static enum ptr classify(const unsigned char *ev, const unsigned char *abs,
+                         const unsigned char *rel, const unsigned char *key,
+                         const unsigned char *props)
 {
-    unsigned char ev[(EV_MAX + 8) / 8] = {0}, abs[(ABS_MAX + 8) / 8] = {0};
-    unsigned char rel[(REL_MAX + 8) / 8] = {0}, key[(KEY_MAX + 8) / 8] = {0};
-    unsigned char props[(INPUT_PROP_MAX + 8) / 8] = {0};
-    struct input_absinfo ax, ay;
-    enum ptr kind = P_NONE;
-    int xcode = ABS_X, ycode = ABS_Y;
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    int has_abs = test_bit(ev, EV_ABS) && test_bit(abs, ABS_X) && test_bit(abs, ABS_Y);
+    int has_mt = test_bit(ev, EV_ABS) && test_bit(abs, ABS_MT_POSITION_X) &&
+                 test_bit(abs, ABS_MT_POSITION_Y);
+    int button = test_bit(key, BTN_LEFT) || test_bit(key, BTN_TOUCH);
 
-    if (fd < 0) return P_NONE;
-    ioctl(fd, EVIOCGBIT(0, sizeof(ev)), ev);
-    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs);
-    ioctl(fd, EVIOCGBIT(EV_REL, sizeof(rel)), rel);
-    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key)), key);
-    ioctl(fd, EVIOCGPROP(sizeof(props)), props);
+    if ((has_abs || has_mt) && test_bit(props, INPUT_PROP_DIRECT))
+        return P_TOUCH;
+    if (has_abs && button &&
+        (test_bit(key, BTN_TOOL_FINGER) || test_bit(props, INPUT_PROP_POINTER)))
+        return P_TOUCHPAD;
+    if (has_abs && button)
+        return P_TABLET;
+    if (test_bit(ev, EV_REL) && test_bit(rel, REL_X) && test_bit(rel, REL_Y) &&
+        test_bit(key, BTN_LEFT))
+        return P_MOUSE;
+    return P_NONE;
+}
 
-    if (test_bit(ev, EV_ABS) && test_bit(abs, ABS_MT_POSITION_X) &&
-        test_bit(props, INPUT_PROP_DIRECT)) {
-        kind = P_TOUCH;
-        xcode = ABS_MT_POSITION_X;
-        ycode = ABS_MT_POSITION_Y;
-    } else if (test_bit(ev, EV_ABS) && test_bit(abs, ABS_X) && test_bit(abs, ABS_Y) &&
-               (test_bit(key, BTN_LEFT) || test_bit(key, BTN_TOUCH)) &&
-               !test_bit(props, INPUT_PROP_POINTER)) {
-        kind = test_bit(props, INPUT_PROP_DIRECT) ? P_TOUCH : P_TABLET;
-    } else if (test_bit(ev, EV_REL) && test_bit(rel, REL_X) && test_bit(rel, REL_Y) &&
-               test_bit(key, BTN_LEFT)) {
-        kind = P_MOUSE;
+struct pdev {
+    int fd;
+    dev_t rdev;
+    enum ptr kind;
+    int min_x, max_x, min_y, max_y;
+    int ax, ay;              /* last absolute position, device units */
+    int down;                /* touch/tablet: 2 = pressed, fire at SYN */
+    /* touchpad */
+    int touching, based, bx, by, travel, clicked;
+    long touch_ms;
+};
+
+#define MAX_PDEV 16
+static struct pdev pdevs[MAX_PDEV];
+static int npdev;
+static int cur_x, cur_y;     /* the one cursor every relative device moves */
+static long cursor_sent_ms = -1000;
+
+static int scale(int v, int lo, int hi, int out)
+{
+    if (hi <= lo) return 0;
+    long r = (long)(v - lo) * out / (hi - lo + 1);
+    return r < 0 ? 0 : r >= out ? out - 1 : (int)r;
+}
+
+static long ev_ms(const struct input_event *ev)
+{
+    return ev->input_event_sec * 1000L + ev->input_event_usec / 1000L;
+}
+
+static void move_cursor(int dx, int dy, long t, int force)
+{
+    cur_x += dx;
+    cur_y += dy;
+    cur_x = cur_x < 0 ? 0 : cur_x >= scr_w ? scr_w - 1 : cur_x;
+    cur_y = cur_y < 0 ? 0 : cur_y >= scr_h ? scr_h - 1 : cur_y;
+    /* Each control string is a fork+exec of plymouth: 25 a second at most. */
+    if (force || t - cursor_sent_ms >= 40) {
+        send_control("OSKC%05d%05d", cur_x, cur_y);
+        cursor_sent_ms = t;
     }
-    if (kind == P_NONE) { close(fd); return P_NONE; }
-    if (kind != P_MOUSE) {
-        if (ioctl(fd, EVIOCGABS(xcode), &ax) < 0 || ioctl(fd, EVIOCGABS(ycode), &ay) < 0) {
-            close(fd);
-            return P_NONE;
+}
+
+static void click_cursor(int uinput, struct osk_state *st, long t)
+{
+    move_cursor(0, 0, t, 1);              /* the cursor is where the click is */
+    click_at(uinput, cur_x, cur_y, st);
+}
+
+/* One evdev event from device d. pending = a passphrase prompt is up. */
+static void pointer_event(struct pdev *d, const struct input_event *ev, int pending,
+                          int uinput, struct osk_state *st)
+{
+    long t = ev_ms(ev);
+
+    if (d->kind == P_MOUSE) {
+        if (!pending) return;
+        if (ev->type == EV_REL && ev->code == REL_X) move_cursor(ev->value, 0, t, 0);
+        else if (ev->type == EV_REL && ev->code == REL_Y) move_cursor(0, ev->value, t, 0);
+        else if (ev->type == EV_KEY && ev->code == BTN_LEFT && ev->value == 1)
+            click_cursor(uinput, st, t);
+        return;
+    }
+
+    if (d->kind == P_TOUCHPAD) {
+        /* Relative motion from finger travel, the way a desktop moves a
+         * cursor: the pad's full width moves it across the whole screen.
+         * A physical press (clickpad) clicks; so does a short, still tap. */
+        if (ev->type == EV_ABS && ev->code == ABS_X) d->ax = ev->value;
+        else if (ev->type == EV_ABS && ev->code == ABS_Y) d->ay = ev->value;
+        else if (ev->type == EV_KEY && ev->code == BTN_TOUCH) {
+            if (ev->value == 1 && !d->touching) {
+                d->touching = 1; d->based = 0; d->travel = 0; d->clicked = 0;
+                d->touch_ms = t;
+            } else if (ev->value == 0 && d->touching) {
+                int slop = (d->max_x - d->min_x) / 40 + 1;
+                d->touching = 0;
+                if (pending && !d->clicked && t - d->touch_ms <= 250 && d->travel <= slop)
+                    click_cursor(uinput, st, t);
+            }
+        } else if (ev->type == EV_KEY && ev->code == BTN_LEFT && ev->value == 1) {
+            d->clicked = 1;
+            if (pending) click_cursor(uinput, st, t);
+        } else if (ev->type == EV_SYN && ev->code == SYN_REPORT && d->touching) {
+            if (!d->based) {
+                d->bx = d->ax; d->by = d->ay; d->based = 1;
+            } else if (d->ax != d->bx || d->ay != d->by) {
+                int ddx = d->ax - d->bx, ddy = d->ay - d->by;
+                long w = d->max_x - d->min_x + 1, h = d->max_y - d->min_y + 1;
+                d->travel += abs(ddx) + abs(ddy);
+                d->bx = d->ax; d->by = d->ay;
+                /* same scale on both axes, so the cursor is not stretched */
+                if (pending && w > 0 && h > 0)
+                    move_cursor((int)((long)ddx * scr_w / w), (int)((long)ddy * scr_w / w), t, 0);
+            }
         }
-        *min_x = ax.minimum; *max_x = ax.maximum;
-        *min_y = ay.minimum; *max_y = ay.maximum;
+        return;
     }
-    *fd_out = fd;
-    return kind;
+
+    /* Touchscreen and tablet: act on press, at the last reported position. */
+    if (ev->type == EV_ABS && (ev->code == ABS_X || ev->code == ABS_MT_POSITION_X))
+        d->ax = ev->value;
+    else if (ev->type == EV_ABS && (ev->code == ABS_Y || ev->code == ABS_MT_POSITION_Y))
+        d->ay = ev->value;
+    else if (ev->type == EV_KEY && (ev->code == BTN_TOUCH || ev->code == BTN_LEFT)) {
+        if (ev->value == 1 && !d->down) d->down = 2;   /* fire at the next SYN */
+        if (ev->value == 0) d->down = 0;
+    } else if (ev->type == EV_SYN && d->down == 2) {
+        d->down = 1;
+        if (pending) {
+            int x = scale(d->ax, d->min_x, d->max_x, scr_w);
+            int y = scale(d->ay, d->min_y, d->max_y, scr_h);
+            if (d->kind == P_TABLET) {        /* a tablet is a pointer: show it */
+                cur_x = x; cur_y = y;
+                move_cursor(0, 0, t, 1);
+            }
+            click_at(uinput, x, y, st);
+        }
+    }
+}
+
+static int has_kind(enum ptr k)
+{
+    for (int i = 0; i < npdev; i++) if (pdevs[i].kind == k) return 1;
+    return 0;
+}
+
+static void drop_pdev(int i)
+{
+    if (pdevs[i].fd >= 0) close(pdevs[i].fd);
+    pdevs[i] = pdevs[--npdev];
+}
+
+/* Open every pointing device under /dev/input not already open.
+ * Returns the number added. */
+static int scan_pointers(void)
+{
+    DIR *d = opendir("/dev/input");
+    struct dirent *e;
+    int added = 0;
+    if (!d) return 0;
+    while ((e = readdir(d)) && npdev < MAX_PDEV) {
+        unsigned char ev[(EV_MAX + 8) / 8] = {0}, abs[(ABS_MAX + 8) / 8] = {0};
+        unsigned char rel[(REL_MAX + 8) / 8] = {0}, key[(KEY_MAX + 8) / 8] = {0};
+        unsigned char props[(INPUT_PROP_MAX + 8) / 8] = {0};
+        char path[300];
+        struct stat sb;
+        int fd, known = 0;
+        enum ptr kind;
+
+        if (strncmp(e->d_name, "event", 5)) continue;
+        snprintf(path, sizeof(path), "/dev/input/%s", e->d_name);
+        if (stat(path, &sb) < 0) continue;
+        for (int i = 0; i < npdev; i++) if (pdevs[i].rdev == sb.st_rdev) known = 1;
+        if (known) continue;
+        fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        ioctl(fd, EVIOCGBIT(0, sizeof(ev)), ev);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof(rel)), rel);
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key)), key);
+        ioctl(fd, EVIOCGPROP(sizeof(props)), props);
+        kind = classify(ev, abs, rel, key, props);
+        if (kind == P_NONE) { close(fd); continue; }
+
+        struct pdev p;
+        memset(&p, 0, sizeof(p));
+        p.fd = fd; p.rdev = sb.st_rdev; p.kind = kind;
+        if (kind != P_MOUSE) {
+            int mt = kind == P_TOUCH && !test_bit(abs, ABS_X);
+            struct input_absinfo ax, ay;
+            if (ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_X : ABS_X), &ax) < 0 ||
+                ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_Y : ABS_Y), &ay) < 0) {
+                close(fd);
+                continue;
+            }
+            p.min_x = ax.minimum; p.max_x = ax.maximum;
+            p.min_y = ay.minimum; p.max_y = ay.maximum;
+        }
+        pdevs[npdev++] = p;
+        added++;
+        fprintf(stderr, "shanios-osk: %s is pointer kind %d\n", path, kind);
+    }
+    closedir(d);
+    return added;
 }
 
 static long now_ms(void)
@@ -1258,29 +1438,29 @@ static long now_ms(void)
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-static int scale(int v, int lo, int hi, int out)
+/* The prompt came up, or the set of devices changed while it is up. */
+static void announce(struct osk_state *st)
 {
-    if (hi <= lo) return 0;
-    long r = (long)(v - lo) * out / (hi - lo + 1);
-    return r < 0 ? 0 : r >= out ? out - 1 : (int)r;
+    send_control("OSKB%d", npdev > 0);
+    if (has_kind(P_TOUCH) && !st->shown) {     /* no keyboard? show it */
+        st->shown = 1;
+        send_control("OSKS1");
+    }
 }
 
 /* once: real-root mode (shanios-osk-serve.service, started per prompt by
  * its .path unit): exit when no prompt has been pending for 3 s. */
 static void serve(int once)
 {
-    int min_x = 0, max_x = 1, min_y = 0, max_y = 1;
-    int pointer = -1, uinput, x = -1, y = -1, px, py, down = 0;
-    int pending = 0;
-    enum ptr kind = P_NONE;
-    long last_move = 0;
+    int uinput, pending = 0;
+    long last_scan = -100000;
     struct osk_state st = {0};
 
     if (cmdline_has("plymouth.enable=0") || cmdline_has("rd.plymouth=0")) return;
     screen_size();
     build_keys();
-    px = scr_w / 2;
-    py = scr_h / 2;
+    cur_x = scr_w / 2;
+    cur_y = scr_h / 2;
     /* Tests drive the prompt/plymouth gating without a real virtual keyboard
      * (never create one on a developer's desktop: it is a live device). */
     uinput = getenv("SHANIOS_OSK_NO_UINPUT") ? -1 : open_uinput();
@@ -1294,93 +1474,127 @@ static void serve(int once)
         if (now != pending) {
             pending = now;
             if (pending) {
-                send_control("OSKB%d", pointer >= 0);
                 send_mods(&st);
-                if (kind == P_TOUCH && !st.shown) {     /* no keyboard? show it */
-                    st.shown = 1;
-                    send_control("OSKS1");
-                }
+                announce(&st);
+                move_cursor(0, 0, now_ms(), 1);
             } else {
                 memset(&st, 0, sizeof(st));
             }
         }
 
-        if (pointer < 0) {
-            DIR *d = opendir("/dev/input");
-            struct dirent *e;
-            enum ptr best = P_NONE;
-            if (d) {
-                while ((e = readdir(d))) {
-                    char path[300];
-                    int fd, a, b, c, dd;
-                    enum ptr k;
-                    if (strncmp(e->d_name, "event", 5)) continue;
-                    snprintf(path, sizeof(path), "/dev/input/%s", e->d_name);
-                    k = open_pointer(path, &fd, &a, &b, &c, &dd);
-                    if (k == P_NONE) continue;
-                    /* touchscreen > tablet > mouse */
-                    if (best == P_NONE || k < best) {
-                        if (pointer >= 0) close(pointer);
-                        pointer = fd; best = k;
-                        min_x = a; max_x = b; min_y = c; max_y = dd;
-                    } else close(fd);
-                }
-                closedir(d);
-            }
-            kind = best;
-            if (pointer >= 0) {
-                fprintf(stderr, "shanios-osk: pointer kind %d\n", kind);
-                if (pending) {
-                    send_control("OSKB1");
-                    if (kind == P_TOUCH && !st.shown) { st.shown = 1; send_control("OSKS1"); }
-                }
-            }
-            if (pointer < 0) { usleep(500000); continue; }
+        /* Hot-plug: look again every 2 s (a USB mouse plugged in at the
+         * prompt, or a touchpad whose driver loaded late). */
+        if (now_ms() - last_scan >= 2000) {
+            last_scan = now_ms();
+            if (scan_pointers() && pending) announce(&st);
         }
+        if (!npdev) { usleep(250000); continue; }
 
-        struct pollfd pfd = { pointer, POLLIN, 0 };
-        int r = poll(&pfd, 1, 250);
-        if (r < 0 || (r > 0 && (pfd.revents & (POLLERR | POLLHUP)))) {
-            close(pointer);             /* unplugged */
-            pointer = -1;
-            continue;
-        }
-        if (r == 0) continue;
-        struct input_event ev;
-        if (read(pointer, &ev, sizeof(ev)) != (ssize_t)sizeof(ev)) continue;
-
-        if (kind == P_MOUSE) {
-            if (ev.type == EV_REL && ev.code == REL_X) px += ev.value;
-            else if (ev.type == EV_REL && ev.code == REL_Y) py += ev.value;
-            else if (ev.type == EV_KEY && ev.code == BTN_LEFT && ev.value == 1) {
-                if (pending) click_at(uinput, px, py, &st);
+        struct pollfd pfd[MAX_PDEV];
+        for (int i = 0; i < npdev; i++) pfd[i] = (struct pollfd){ pdevs[i].fd, POLLIN, 0 };
+        int r = poll(pfd, npdev, 250);
+        if (r <= 0) continue;
+        for (int i = npdev - 1; i >= 0; i--) {
+            if (pfd[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                drop_pdev(i);                         /* unplugged */
+                if (pending) announce(&st);
                 continue;
-            } else continue;
-            px = px < 0 ? 0 : px >= scr_w ? scr_w - 1 : px;
-            py = py < 0 ? 0 : py >= scr_h ? scr_h - 1 : py;
-            if (pending && now_ms() - last_move >= 40) {
-                send_control("OSKC%05d%05d", px, py);
-                last_move = now_ms();
             }
-            continue;
-        }
-
-        /* Touch and tablet: act on press, at the last reported position. */
-        if (ev.type == EV_ABS && (ev.code == ABS_X || ev.code == ABS_MT_POSITION_X))
-            x = scale(ev.value, min_x, max_x, scr_w);
-        else if (ev.type == EV_ABS && (ev.code == ABS_Y || ev.code == ABS_MT_POSITION_Y))
-            y = scale(ev.value, min_y, max_y, scr_h);
-        else if (ev.type == EV_KEY && (ev.code == BTN_TOUCH || ev.code == BTN_LEFT)) {
-            if (ev.value == 1 && !down) down = 2;   /* fire at the next SYN */
-            if (ev.value == 0) down = 0;
-        } else if (ev.type == EV_SYN && down == 2) {
-            down = 1;
-            if (pending && x >= 0 && y >= 0) {
-                if (kind == P_TABLET) send_control("OSKC%05d%05d", x, y);
-                click_at(uinput, x, y, &st);
-            }
+            if (!(pfd[i].revents & POLLIN)) continue;
+            struct input_event ev;
+            while (read(pdevs[i].fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev))
+                pointer_event(&pdevs[i], &ev, pending, uinput, &st);
         }
     }
+}
+
+/* --replay FILE: the pointer logic without devices, for tests. Lines:
+ *   size W H
+ *   dev N CAP... [range MINX MAXX MINY MAXY]   capabilities by name
+ *   ev N MS TYPE CODE VALUE                    one evdev event, MS = time
+ * Prints "kind N K" per device and every control string / key tap. A
+ * prompt is taken as up. */
+static const struct { const char *name; int type, code; } cap_names[] = {
+    { "EV_SYN", 0, EV_SYN }, { "EV_KEY", 0, EV_KEY }, { "EV_REL", 0, EV_REL },
+    { "EV_ABS", 0, EV_ABS },
+    { "ABS_X", EV_ABS, ABS_X }, { "ABS_Y", EV_ABS, ABS_Y },
+    { "ABS_MT_POSITION_X", EV_ABS, ABS_MT_POSITION_X },
+    { "ABS_MT_POSITION_Y", EV_ABS, ABS_MT_POSITION_Y },
+    { "REL_X", EV_REL, REL_X }, { "REL_Y", EV_REL, REL_Y },
+    { "BTN_LEFT", EV_KEY, BTN_LEFT }, { "BTN_TOUCH", EV_KEY, BTN_TOUCH },
+    { "BTN_TOOL_FINGER", EV_KEY, BTN_TOOL_FINGER }, { "BTN_TOOL_PEN", EV_KEY, BTN_TOOL_PEN },
+    { "SYN_REPORT", EV_SYN, SYN_REPORT },
+    { "PROP_DIRECT", -1, INPUT_PROP_DIRECT }, { "PROP_POINTER", -1, INPUT_PROP_POINTER },
+};
+
+static int cap_lookup(const char *s, int *type, int *code)
+{
+    for (size_t i = 0; i < sizeof(cap_names) / sizeof(cap_names[0]); i++)
+        if (!strcmp(s, cap_names[i].name)) { *type = cap_names[i].type; *code = cap_names[i].code; return 1; }
+    return 0;
+}
+
+static int replay_file(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char line[512];
+    struct osk_state st = {0};
+    if (!f) { perror(path); return 2; }
+    replay = 1;
+    scr_w = 1280; scr_h = 800;
+    while (fgets(line, sizeof(line), f)) {
+        char *tok = strtok(line, " \t\n");
+        if (!tok || tok[0] == '#') continue;
+        if (!strcmp(tok, "size")) {
+            scr_w = atoi(strtok(NULL, " \t\n"));
+            scr_h = atoi(strtok(NULL, " \t\n"));
+            build_keys();
+            cur_x = scr_w / 2; cur_y = scr_h / 2;
+        } else if (!strcmp(tok, "dev")) {
+            unsigned char ev[(EV_MAX + 8) / 8] = {0}, abs[(ABS_MAX + 8) / 8] = {0};
+            unsigned char rel[(REL_MAX + 8) / 8] = {0}, key[(KEY_MAX + 8) / 8] = {0};
+            unsigned char props[(INPUT_PROP_MAX + 8) / 8] = {0};
+            struct pdev p;
+            int n = atoi(strtok(NULL, " \t\n")), type, code;
+            memset(&p, 0, sizeof(p));
+            p.fd = -1;
+            while ((tok = strtok(NULL, " \t\n"))) {
+                if (!strcmp(tok, "range")) {
+                    p.min_x = atoi(strtok(NULL, " \t\n")); p.max_x = atoi(strtok(NULL, " \t\n"));
+                    p.min_y = atoi(strtok(NULL, " \t\n")); p.max_y = atoi(strtok(NULL, " \t\n"));
+                    break;
+                }
+                if (!cap_lookup(tok, &type, &code)) { fprintf(stderr, "unknown cap %s\n", tok); return 2; }
+                unsigned char *set = type == 0 ? ev : type == EV_ABS ? abs : type == EV_REL ? rel
+                                   : type == EV_KEY ? key : props;
+                set[code / 8] |= 1 << (code % 8);
+            }
+            p.kind = classify(ev, abs, rel, key, props);
+            printf("kind %d %d\n", n, p.kind);
+            if (n != npdev) { fprintf(stderr, "dev numbers must count from 0\n"); return 2; }
+            pdevs[npdev++] = p;
+        } else if (!strcmp(tok, "prompt")) {
+            send_mods(&st);
+            announce(&st);
+        } else if (!strcmp(tok, "ev")) {
+            struct input_event e;
+            int n = atoi(strtok(NULL, " \t\n"));
+            long ms = atol(strtok(NULL, " \t\n"));
+            const char *ty = strtok(NULL, " \t\n"), *co = strtok(NULL, " \t\n");
+            int type, code, dummy;
+            memset(&e, 0, sizeof(e));
+            if (n < 0 || n >= npdev || !cap_lookup(ty, &dummy, &type) || !cap_lookup(co, &dummy, &code)) {
+                fprintf(stderr, "bad ev line\n");
+                return 2;
+            }
+            e.input_event_sec = ms / 1000;
+            e.input_event_usec = (ms % 1000) * 1000;
+            e.type = type; e.code = code; e.value = atoi(strtok(NULL, " \t\n"));
+            pointer_event(&pdevs[n], &e, 1, -1, &st);
+        }
+    }
+    fclose(f);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -1388,6 +1602,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--generate")) { generate(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--serve")) { serve(0); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--serve-prompt")) { serve(1); return 0; }
+    if (argc == 3 && !strcmp(argv[1], "--replay")) return replay_file(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "--layout")) {
         scr_w = atoi(argv[2]);
         scr_h = atoi(argv[3]);
@@ -1396,6 +1611,6 @@ int main(int argc, char **argv)
         print_layout();
         return 0;
     }
-    fprintf(stderr, "usage: shanios-osk --generate | --serve | --serve-prompt | --layout W H\n");
+    fprintf(stderr, "usage: shanios-osk --generate | --serve | --serve-prompt | --layout W H | --replay FILE\n");
     return 2;
 }

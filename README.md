@@ -8,17 +8,23 @@ greeter's glass card, `ScreenKeyboard.qml` keys).
 - **`src/shanios-osk.c`**: one small C helper.
   - `--generate` writes the Plymouth script theme and all its artwork (PNGs
     rasterised for the real screen size) into `/run/shanios-osk`.
-  - `--serve` drives a touchscreen, tablet or mouse and types into the
-    passphrase prompt through `/dev/uinput`. It only emits key codes and never
-    sees the passphrase.
+  - `--serve` types into the passphrase prompt through `/dev/uinput` from
+    every pointing device at once, including ones plugged in at the prompt:
+    a touchscreen taps where it lands, a mouse or touchpad moves one shared
+    cursor (a touchpad by finger travel; a press or a short still tap
+    clicks), and a tablet clicks where it points. It only emits key codes
+    and never sees the passphrase.
   - `--layout W H` prints the key geometry, which the test robots use.
+  - `--replay FILE` runs the pointer logic on scripted device capabilities and
+    events, with no devices, and prints what it would send
+    (`tests/test-pointer.sh`).
 - **On-screen keyboard**: the physical layout from the number row to the space
   bar, with every key resolved through libxkbcommon from `/etc/vconsole.conf`'s
   XKB fields, the same ones Plymouth uses.
   - Shift and AltGr levels work, and so do dead keys and the ISO `<>` key.
   - Shift and AltGr are one-shot, like a phone keyboard, and Caps toggles.
   - The keyboard shows itself on touchscreens. A keyboard button brings it up
-    with a mouse or tablet.
+    with a mouse, touchpad or tablet.
 - **`dracut/99shanios-splash`**: puts the helper, the theme and the units into
   the initramfs.
 - **`systemd/shanios-osk-theme.service`**: regenerates the theme on the real

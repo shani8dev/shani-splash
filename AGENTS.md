@@ -16,6 +16,15 @@ ShaniOS. Read `README.md` first.
   the passphrase on the OSK through a QEMU usb-tablet. It uses
   `shani-testbed/boot-probes/osk-us-keymap.tsv`, which is
   `shanios-osk --layout 1280 800`. Regenerate it whenever the geometry changes.
+- Pointer input is `classify()` + `pointer_event()` in the helper, and
+  `tests/test-pointer.sh` drives both through `--replay` (fake touchpad,
+  mouse, tablet and touchscreen; no real device - a fake touchpad on a
+  developer's machine moves their desktop's cursor). Each of its negative
+  checks was seen to fail against a mutated helper (touchpads rejected, no
+  tap slop, no tap time limit, press counted twice). Before this, a modern
+  touchpad (absolute, `INPUT_PROP_POINTER`) was rejected outright and only
+  one pointer was ever opened. Real touchpad hardware is still unproven;
+  QEMU has no touchpad device.
 
 ## Rules
 

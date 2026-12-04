@@ -13,6 +13,7 @@ shanios-osk: src/shanios-osk.c
 
 check: shanios-osk
 	tests/test-osk.sh ./shanios-osk
+	tests/test-pointer.sh ./shanios-osk
 
 install: shanios-osk
 	install -Dm755 shanios-osk $(DESTDIR)$(PREFIX)/lib/shanios/shanios-osk
