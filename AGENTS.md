@@ -1,7 +1,7 @@
 # Agent instructions: shani-splash
 
 The boot splash, the LUKS on-screen keyboard and the shutdown splash for
-ShaniOS. Read `README.md` first.
+Shani OS. Read `README.md` first.
 
 ## Verify by running it, not by reading it
 
